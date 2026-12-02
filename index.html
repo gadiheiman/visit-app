@@ -680,7 +680,7 @@ const PACE_RECENT_DAYS = 4;
 const WORK_DAYS_PER_WEEK = 5;
 const APP_NAME = 'קומנדו שו״ש';
 const APP_TAGLINE = 'מעל היעד. בכל יום.';
-const LIVE_STALE_DAYS = 3;        // אם נתון המצטרפים היומי ישן מהמספר הזה, מסמנים שהעדכון האוטומטי נתקע
+const LIVE_STALE_DAYS = 7;        // אם נתון המצטרפים היומי ישן מהמספר הזה, מסמנים שהעדכון האוטומטי נתקע
 const VISIT_STALE_DAYS = 20;      // מרפאה ללא ביקור מעל מספר הימים הזה מסומנת
 const LIST_PAGE_SIZE = 40;        // גודל "עמוד" ברשימת היחידות
 
@@ -768,6 +768,37 @@ __exports.setBackNavigator = setBackNavigator;
 __exports.requestRender = requestRender;
 __exports.navigate = navigate;
 __exports.goBack = goBack;
+};
+
+/* ===== js/core/deeplink.js ===== */
+__defs['js/core/deeplink.js'] = function (__exports) {
+/**
+ * core/deeplink.js - קישור ישיר מתוך הודעת וואטסאפ או טלגרם.
+ * ?go=followups  פותח את מסך הלידים מסונן ל"המשך טיפול".
+ * ?go=leads      פותח את מסך הלידים בכל הסטטוסים.
+ * הקישור נקרא פעם אחת בטעינת הדף, נשמר עד שהמשתמש מחובר, ואז נמחק מהכתובת.
+ */
+const { ui } = __req('js/core/state.js');
+const { LEAD_STATUS_FOLLOWUP } = __req('js/config.js');
+
+/** יעד לכל ערך של ?go= */
+const LINKS = {
+  followups: () => { ui.tab = 'leads'; ui.leads.statusFilter = LEAD_STATUS_FOLLOWUP; },
+  leads: () => { ui.tab = 'leads'; ui.leads.statusFilter = ''; },
+};
+
+let pending = new URLSearchParams(location.search).get('go');
+
+/** מפעיל את הקישור (אם יש) אחרי שהמשתמש נכנס. נקרא מ-session.js */
+function applyDeepLink() {
+  if (!pending) return;
+  const go = LINKS[pending];
+  pending = null;
+  try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) { /* לא קריטי */ }
+  if (go) go();
+}
+
+__exports.applyDeepLink = applyDeepLink;
 };
 
 /* ===== js/core/dom.js ===== */
@@ -897,6 +928,7 @@ const { loadAll } = __req('js/api/loaders.js');
 const { signOut } = __req('js/api/auth.js');
 const { me } = __req('js/domain/permissions.js');
 const { errorText } = __req('js/core/dom.js');
+const { applyDeepLink } = __req('js/core/deeplink.js');
 
 /**
  * נקרא אחרי כניסה מוצלחת (או כשמתגלה כניסה קיימת בטעינת הדף).
@@ -917,6 +949,7 @@ async function startSession(userId) {
     return { error: 'למשתמש הזה אין הרשאות במערכת' };
   }
   resetUi();
+  applyDeepLink();   // קישור ישיר מהודעה (למשל ?go=followups)
   requestRender();
   return {};
 }
