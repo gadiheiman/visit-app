@@ -1559,8 +1559,10 @@ function canVisit() {
   return role === 'coord' || role === 'hosp';
 }
 
-function canDeleteVisit() {
-  return isManagerView();
+/** מחיקת ביקור: מנהל ונופר – כל ביקור; רכז/ת – רק ביקור שתיעד/ה בעצמו/ה (נאכף גם ב־RLS) */
+function canDeleteVisit(visit) {
+  if (isManagerView()) return true;
+  return !!visit && canVisit() && visit.coordId === me().id;
 }
 
 function canEditTargets() {
@@ -3985,7 +3987,7 @@ __exports.handlers = handlers;
 __defs['js/ui/screens/visitDetail.js'] = function (__exports) {
 /**
  * ui/screens/visitDetail.js - צפייה בביקור: פרטים, צ'ק ליסט, סיכום, משימות, והפעולות
- * עריכה, העתקת סיכום ומחיקה (מחיקה למנהל ולנופר בלבד, עם אישור בתוך הדף).
+ * עריכה, העתקת סיכום ומחיקה (מחיקה למנהל ולנופר, וגם לרכז/ת בביקור שתיעד/ה בעצמו/ה, עם אישור בתוך הדף).
  */
 const { ui, store } = __req('js/core/state.js');
 const { requestRender, goBack } = __req('js/core/bus.js');
@@ -4021,7 +4023,7 @@ function tasksHtml(visit) {
 
 /** כרטיס האישור שמופיע אחרי לחיצה על "מחיקת ביקור" */
 function deleteConfirmHtml(visit) {
-  if (ui.confirmDeleteVisit !== visit.id || !canDeleteVisit()) return '';
+  if (ui.confirmDeleteVisit !== visit.id || !canDeleteVisit(visit)) return '';
   return `<div class="card" style="margin:12px 0 0;border-color:var(--bad)" role="alert">
     <div><b>למחוק את הביקור?</b> הפעולה לא ניתנת לביטול.</div>
     <div class="row3">
@@ -4033,7 +4035,7 @@ function deleteConfirmHtml(visit) {
 function render() {
   const visit = findVisit(ui.showVisit);
   if (!visit || !getClinic(visit.clinicId)) { ui.showVisit = null; return ''; }
-  const deleteButton = canDeleteVisit()
+  const deleteButton = canDeleteVisit(visit)
     ? `<button class="btn danger" data-act="deleteVisit" data-v="${esc(visit.id)}">מחיקת ביקור</button>` : '';
   return `${backButton('backVisits', 'חזרה')}
     <div class="card">
@@ -4083,7 +4085,7 @@ async function toggleTask(el) {
 
 async function deleteYes(el) {
   const visit = findVisit(el.dataset.v);
-  if (!visit || !canDeleteVisit() || ui.busy) return;
+  if (!visit || !canDeleteVisit(visit) || ui.busy) return;
   ui.busy = true;
   const { ok, error } = await deleteVisit(visit.id);
   ui.busy = false;
@@ -4117,7 +4119,18 @@ const handlers = {
     scrollTop();
   },
   copyVisit(el) { const v = findVisit(el.dataset.v); if (v) copyText(visitAsText(v)); },
-  deleteVisit(el) { if (canDeleteVisit()) { ui.confirmDeleteVisit = el.dataset.v; requestRender(); } },
+  deleteVisit(el) {
+    if (canDeleteVisit(findVisit(el.dataset.v))) { ui.confirmDeleteVisit = el.dataset.v; requestRender(); }
+  },
+  /** מחיקה מתוך טופס העריכה: חוזרים לצפייה בביקור עם כרטיס האישור פתוח */
+  deleteVisitFromForm(el) {
+    const visit = findVisit(el.dataset.v);
+    if (!visit || !canDeleteVisit(visit)) return;
+    ui.confirmDeleteVisit = visit.id;
+    ui.showVisit = visit.id; ui.editVisit = null; ui.visitClinic = null;
+    requestRender();
+    scrollTop();
+  },
   deleteVisitNo() { ui.confirmDeleteVisit = null; requestRender(); },
   deleteVisitYes: deleteYes,
   toggleTask,
@@ -4140,7 +4153,7 @@ const { requestRender } = __req('js/core/bus.js');
 const { $, toast, errorText, scrollTop } = __req('js/core/dom.js');
 const { esc, addDays, todayIso, sign, pctLabel } = __req('js/utils/format.js');
 const { MG_NAMES } = __req('js/config.js');
-const { me, getClinic, canVisit } = __req('js/domain/permissions.js');
+const { me, getClinic, canVisit, canDeleteVisit } = __req('js/domain/permissions.js');
 const { clinicStats } = __req('js/domain/metrics.js');
 const { visitChecklist } = __req('js/domain/checklist.js');
 const { insertVisit, updateVisit } = __req('js/api/visitsApi.js');
@@ -4201,6 +4214,7 @@ function render() {
       <button class="btn ghost small" data-act="addTaskRow" style="margin-top:8px">הוספת משימה</button>
       <div class="row" style="margin-top:16px">
         <button class="btn" data-act="saveVisit" data-id="${esc(clinic.id)}">${editing ? 'שמירת שינויים' : 'שמירת ביקור'}</button>
+        ${editing && canDeleteVisit(editing) ? `<button class="btn danger" data-act="deleteVisitFromForm" data-v="${esc(editing.id)}">מחיקת ביקור</button>` : ''}
       </div>
     </div>`;
 }
