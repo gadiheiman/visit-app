@@ -163,6 +163,10 @@ td:first-child{white-space:nowrap}
 .day-closed{margin-top:10px;padding:10px 12px;background:#fff;border:2.5px solid var(--ink);border-radius:14px;font-size:.85rem;line-height:1.7}
 .coll.has-sticker{padding-top:24px}
 .home-search{margin-bottom:14px}
+
+/* יומן: כפתורי הוספה ליומן וקישורים בצורת כפתור */
+.cal-btns{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+a.btn{display:inline-flex;align-items:center;text-decoration:none}
 /* סגנונות ייעודיים למסכים: דשבורד הבית ודף מרפאה, תגית גודל, מעקב לידים */
 .dash{gap:14px}
 .dash .card{margin-bottom:14px;padding:14px}
@@ -289,6 +293,32 @@ __exports.signOut = signOut;
 __exports.currentUserId = currentUserId;
 __exports.onSignedOut = onSignedOut;
 __exports.changePassword = changePassword;
+};
+
+/* ===== js/api/calendarApi.js ===== */
+__defs['js/api/calendarApi.js'] = function (__exports) {
+/**
+ * api/calendarApi.js - המפתח האישי ליומן המנוי (נוצר בשרת בפעם הראשונה, וניתן לאיפוס).
+ */
+const { sb } = __req('js/api/client.js');
+const { SB_URL } = __req('js/config.js');
+
+/** כתובת היומן המנוי (https) לפי מפתח */
+const feedUrl = token => `${SB_URL}/functions/v1/cal-feed?t=${token}`;
+
+async function getCalToken() {
+  const { data, error } = await sb.rpc('get_my_cal_token');
+  return { token: error ? null : data, error };
+}
+
+async function resetCalToken() {
+  const { data, error } = await sb.rpc('reset_my_cal_token');
+  return { token: error ? null : data, error };
+}
+
+__exports.getCalToken = getCalToken;
+__exports.resetCalToken = resetCalToken;
+__exports.feedUrl = feedUrl;
 };
 
 /* ===== js/api/client.js ===== */
@@ -1048,7 +1078,7 @@ function resetUi() {
     filters: { mg: '', sector: '', kind: '', sort: 'bal' },
     visitClinic: null, showVisit: null, editVisit: null, confirmDeleteVisit: null,
     visitFilters: { clinic: '', coord: '', rc: '', status: '', period: '' }, visitsShown: [],
-    homeCoord: '', showAllBelow: false, belowIncludeSmall: false, leads: emptyLeadsUi(),
+    homeCoord: '', showAllBelow: false, belowIncludeSmall: false, leads: emptyLeadsUi(), calToken: null,
   };
   Object.assign(ui, fresh);
 }
@@ -2689,6 +2719,10 @@ const { MG_NAMES, ROLE_NAMES } = __req('js/config.js');
 const { me } = __req('js/domain/permissions.js');
 const { changePassword, signOut } = __req('js/api/auth.js');
 const { backButton } = __req('js/ui/components/card.js');
+const { ui } = __req('js/core/state.js');
+const { requestRender } = __req('js/core/bus.js');
+const { copyText } = __req('js/utils/clipboard.js');
+const { getCalToken, resetCalToken, feedUrl } = __req('js/api/calendarApi.js');
 
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -2701,6 +2735,7 @@ function render() {
       <div class="muted">${esc(user.title)} · ${esc(ROLE_NAMES[user.role])}${user.mg ? ` (${esc(MG_NAMES[user.mg])})` : ''}</div>
       <div class="muted">שם משתמש: ${esc(user.username)}</div>
     </div>
+    ${calendarCard()}
     <div class="card">
       <h3>החלפת סיסמה</h3>
       <label for="pw1">סיסמה חדשה (לפחות ${MIN_PASSWORD_LENGTH} תווים)</label>
@@ -2710,6 +2745,34 @@ function render() {
       <button class="btn" style="margin-top:12px" data-act="changePassword">שמירת סיסמה</button>
     </div>
     <div class="card"><button class="btn ghost" data-act="logout">יציאה מהמערכת</button></div>`;
+}
+
+/** כרטיס "היומן שלי": חיבור חד־פעמי של כל השיחות, הביקורים והמשימות ליומן הטלפון */
+function calendarCard() {
+  const token = ui.calToken;
+  if (!token) {
+    return `<div class="card"><h3>היומן שלי</h3>
+      <div class="muted">חיבור חד־פעמי: כל שיחות ההמשך בלידים, הביקורים והמשימות יופיעו ביומן של הטלפון ויתעדכנו לבד.</div>
+      <button class="btn" style="margin-top:10px" data-act="showCalendar">חיבור היומן</button></div>`;
+  }
+  const url = feedUrl(token);
+  const webcal = url.replace(/^https:/, 'webcal:');
+  const google = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcal)}`;
+  return `<div class="card"><h3>היומן שלי</h3>
+    <div class="muted">לחיצה אחת מוסיפה את היומן. העדכונים מגיעים אוטומטית (באייפון בתוך דקות, בגוגל קלנדר עד כמה שעות). הכתובת אישית: אל תשתף אותה.</div>
+    <div class="row" style="flex-wrap:wrap;margin-top:10px">
+      <a class="btn" href="${esc(webcal)}">הוספה לאייפון</a>
+      <a class="btn" href="${esc(google)}" target="_blank" rel="noopener">הוספה לגוגל קלנדר</a>
+      <button class="btn ghost" data-act="copyCalendarUrl">העתקת הכתובת</button>
+    </div>
+    <button class="btn ghost small" style="margin-top:10px" data-act="resetCalendar">יצירת כתובת חדשה (מבטלת את הישנה)</button></div>`;
+}
+
+async function loadCalendar(fetcher) {
+  const { token, error } = await fetcher();
+  if (error || !token) { toast(errorText(error) || 'החיבור ליומן נכשל'); return; }
+  ui.calToken = token;
+  requestRender();
 }
 
 async function doChangePassword() {
@@ -2727,6 +2790,9 @@ async function doChangePassword() {
 const handlers = {
   changePassword: doChangePassword,
   logout() { signOut(); },
+  showCalendar() { loadCalendar(getCalToken); },
+  copyCalendarUrl() { if (ui.calToken) copyText(feedUrl(ui.calToken)); },
+  resetCalendar() { loadCalendar(resetCalToken); },
 };
 
 __exports.render = render;
@@ -3672,7 +3738,14 @@ const dateTimeHtml = iso => `<span class="num">${fmtDateTime(iso)}</span>`;
 function followupCell(lead) {
   if (lead.status !== LEAD_STATUS_FOLLOWUP || !lead.followupAt) return '—';
   const late = new Date(lead.followupAt) < new Date();
-  return `<span class="num ${late ? 'neg' : ''}">${fmtDateTime(lead.followupAt)}</span>`;
+  return `<span class="num ${late ? 'neg' : ''}">${fmtDateTime(lead.followupAt)}</span>${calButtons(lead)}`;
+}
+
+/** כפתורי "הוסף ליומן" (יומן הטלפון / גוגל) למועד שיחה עתידי */
+function calButtons(lead) {
+  if (new Date(lead.followupAt) < new Date()) return '';
+  return `<div class="cal-btns"><button class="btn ghost small" data-act="leadToCal" data-id="${esc(lead.id)}">📅 ליומן</button>
+    <button class="btn ghost small" data-act="leadToGoogle" data-id="${esc(lead.id)}">גוגל</button></div>`;
 }
 
 /** ההערה האחרונה של הליד (אם יש), בשורה קטנה מתחת לשם. הטקסט נחתך בתצוגה; כל ההערות בפאנל העדכון ובייצוא */
@@ -3711,7 +3784,7 @@ function cardHtml(lead, showOwner) {
   const detail = lead.referrerName || lead.eventLocation;
   const late = lead.status === LEAD_STATUS_FOLLOWUP && lead.followupAt && new Date(lead.followupAt) < new Date();
   const followup = lead.status === LEAD_STATUS_FOLLOWUP && lead.followupAt
-    ? `<div style="margin-top:4px;font-weight:600">שיחה נוספת: <span class="num ${late ? 'neg' : ''}">${fmtDateTime(lead.followupAt)}</span></div>` : '';
+    ? `<div style="margin-top:4px;font-weight:600">שיחה נוספת: <span class="num ${late ? 'neg' : ''}">${fmtDateTime(lead.followupAt)}</span>${calButtons(lead)}</div>` : '';
   const dates = `נפתח ${shortDate(lead.createdAt)} · עודכן ${shortDate(lead.updatedAt)}`;
   const who = [lead.idNumber ? `ת.ז ${maskId(lead.idNumber)}` : null, showOwner ? userName(lead.ownerId) : null]
     .filter(Boolean).join(' · ');
@@ -3810,6 +3883,7 @@ const { LEAD_STATUS_FOLLOWUP } = __req('js/config.js');
 const { me, userName } = __req('js/domain/permissions.js');
 const { insertLead, updateLeadStatus, deleteLead, leadErrorText } = __req('js/api/leadsApi.js');
 const { logChange } = __req('js/api/logApi.js');
+const { downloadIcs, googleCalendarUrl } = __req('js/utils/calendar.js');
 const { exportLeads } = __req('js/exports/leadsExcel.js');
 const { backButton } = __req('js/ui/components/card.js');
 const { leadFormHtml, validateDraft, needsReferrer, needsEventLocation } = __req('js/ui/screens/leadForm.js');
@@ -3819,6 +3893,14 @@ function render() {
   // כפתור חזרה רק אם הגענו לכאן ממסך אחר (למשל "הוספת ליד" מהבית)
   const back = ui.history.length ? backButton('goBack', 'חזרה', 'home') : '';
   return `${back}<h2 style="margin-top:4px">מעקב לידים</h2>${leadFormHtml()}${leadTableHtml()}`;
+}
+
+/** אירוע יומן משיחת ההמשך של ליד (ללא טלפון: הפרטים המלאים באפליקציה) */
+function leadEvent(id) {
+  const lead = store.leads.find(l => l.id === id);
+  if (!lead || !lead.followupAt) return null;
+  return { lead, ev: { title: `📞 המשך טיפול: ${lead.firstName} ${lead.lastName}`, start: new Date(lead.followupAt), minutes: 30,
+    details: `ליד: ${lead.firstName} ${lead.lastName}${lead.city ? ` (${lead.city})` : ''}\nפרטים באפליקציה: ${location.origin}/?go=followups` } };
 }
 
 /** מראה או מסתיר אזור בטופס, בלי לצייר את המסך מחדש (כדי לא למחוק מה שהוקלד) */
@@ -3937,6 +4019,8 @@ const handlers = {
   leadCoordFilter(el) { ui.leads.coordFilter = el.value; requestRender(); },
   leadSearch(el) { ui.leads.search = el.value; rerenderKeepingFocus('ld_search', requestRender); },
   exportLeads() { exportLeads(ui.leads.shown); },
+  leadToCal(el) { const x = leadEvent(el.dataset.id); if (x) downloadIcs(x.ev, `lead-${x.lead.id}`); },
+  leadToGoogle(el) { const x = leadEvent(el.dataset.id); if (x) window.open(googleCalendarUrl(x.ev), '_blank', 'noopener'); },
   // פאנל עדכון
   editLead(el) {
     const lead = store.leads.find(l => l.id === el.dataset.id);
@@ -4482,6 +4566,50 @@ const handlers = {
 
 __exports.render = render;
 __exports.handlers = handlers;
+};
+
+/* ===== js/utils/calendar.js ===== */
+__defs['js/utils/calendar.js'] = function (__exports) {
+/**
+ * utils/calendar.js - הוספת אירוע בודד ליומן הטלפון: קובץ ICS (אייפון/אנדרואיד/מחשב) וקישור לגוגל קלנדר.
+ * אירוע: { title, start: Date, minutes, details }
+ */
+const pad = n => String(n).padStart(2, '0');
+const stamp = d => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+const escIcs = s => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+
+function endOf(ev) { return new Date(ev.start.getTime() + (ev.minutes || 30) * 60000); }
+
+/** טקסט קובץ ICS לאירוע אחד, עם תזכורת 30 דקות לפני */
+function buildIcs(ev, uid) {
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Komando Shush//HE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'BEGIN:VEVENT', `UID:${uid}@komando-shush`, `DTSTAMP:${stamp(new Date())}`,
+    `DTSTART:${stamp(ev.start)}`, `DTEND:${stamp(endOf(ev))}`,
+    `SUMMARY:${escIcs(ev.title)}`, `DESCRIPTION:${escIcs(ev.details)}`,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escIcs(ev.title)}`, 'TRIGGER:-PT30M', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR'].join('\r\n') + '\r\n';
+}
+
+/** קישור ליצירת אירוע בגוגל קלנדר (פותח את האפליקציה או האתר) */
+function googleCalendarUrl(ev) {
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: ev.title, details: ev.details || '', dates: `${stamp(ev.start)}/${stamp(endOf(ev))}` });
+  return `https://calendar.google.com/calendar/render?${q.toString()}`;
+}
+
+/** מוריד קובץ ICS; באייפון נפתח חלון "הוסף ליומן" */
+function downloadIcs(ev, uid) {
+  const blob = new Blob([buildIcs(ev, uid)], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'event.ics';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+__exports.endOf = endOf;
+__exports.buildIcs = buildIcs;
+__exports.googleCalendarUrl = googleCalendarUrl;
+__exports.downloadIcs = downloadIcs;
 };
 
 /* ===== js/utils/clipboard.js ===== */
